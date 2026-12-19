@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PORTALTAB — Cross-Window Physics Handoff</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Application Header -->
+    <header class="app-header">
+      <div class="header-brand">
+        <div class="brand-mark" aria-hidden="true">PT</div>
+        <div class="brand-text">
+          <h1>PORTALTAB <span class="brand-sub">CROSS-WINDOW PHYSICS LAB</span></h1>
+          <p class="brand-desc">Real-time 2-window physics handoff over BroadcastChannel &amp; Window Geometry APIs</p>
+        </div>
+      </div>
+
+      <div class="header-status">
+        <span class="version-badge">v1.0</span>
+        <div class="connection-pill" id="overall-status-pill" data-state="searching">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="overall-status-text">SEARCHING FOR PEER</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Primary Focus: Physics Playground Window -->
+      <section class="panel playground-panel" aria-label="Physics Playground">
+        <div class="panel-titlebar">
+          <div class="titlebar-left">
+            <span class="window-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </span>
+            <span class="panel-title">PLAYGROUND.EXE</span>
+          </div>
+          <div class="titlebar-badges">
+            <span class="portal-badge" id="badge-left-portal" data-active="false">LEFT: SOLID</span>
+            <span class="portal-badge" id="badge-right-portal" data-active="false">RIGHT: SOLID</span>
+            <span class="owner-badge" id="badge-ball-owner">OWNER: LOCAL</span>
+          </div>
+        </div>
+
+        <div class="canvas-stage" id="canvas-container">
+          <canvas id="physics-canvas" aria-label="Interactive physics playground canvas"></canvas>
+          <div class="canvas-overlay-hint" id="canvas-hint">
+            Click &amp; drag the ball to flick it toward a glowing portal edge
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Sidebar: Controls, Telemetry & Instructions -->
+      <aside class="sidebar" aria-label="Controls and Diagnostics">
+        <!-- Ball Control Panel -->
+        <section class="panel control-panel">
+          <div class="panel-titlebar">
+            <span class="panel-title">BALL CONTROLS</span>
+            <span class="physics-state-tag" id="physics-state-tag">RUNNING</span>
+          </div>
+          <div class="panel-body">
+            <div class="button-row">
+              <button type="button" class="btn btn-primary" id="btn-spawn">SPAWN BALL</button>
+              <button type="button" class="btn btn-accent" id="btn-reset">RESET BALL</button>
+              <button type="button" class="btn btn-neutral" id="btn-pause">PAUSE</button>
+            </div>
+            <div class="slider-group">
+              <div class="slider-header">
+                <label for="launch-speed-slider">DEFAULT / SPAWN SPEED</label>
+                <span class="mono-val" id="launch-speed-value">420 px/s</span>
+              </div>
+              <input
+                type="range"
+                id="launch-speed-slider"
+                min="150"
+                max="1000"
+                step="10"
+                value="420"
+              >
+            </div>
+          </div>
+        </section>
+
+        <!-- Window & Peer Information Panel -->
+        <section class="panel info-panel">
+          <div class="panel-titlebar">
+            <span class="panel-title">WINDOW &amp; PEER</span>
+            <span class="mono-tag" id="peer-count-tag">0 PEERS</span>
+          </div>
+          <div class="panel-body">
+            <dl class="telemetry-grid">
+              <div class="telemetry-row">
+                <dt>WINDOW ID</dt>
+                <dd id="info-window-id" class="mono-val">—</dd>
+              </div>
+              <div class="telemetry-row">
+                <dt>POSITION (X, Y)</dt>
+                <dd id="info-window-pos" class="mono-val">—</dd>
+              </div>
+              <div class="telemetry-row">
+                <dt>VIEWPORT (W × H)</dt>
+                <dd id="info-window-size" class="mono-val">—</dd>
+              </div>
+              <div class="telemetry-row">
+                <dt>PEER ID</dt>
+                <dd id="info-peer-id" class="mono-val">NONE</dd>
+              </div>
+              <div class="telemetry-row">
+                <dt>PEER STATUS</dt>
+                <dd id="info-peer-status" class="mono-val status-disconnected">DISCONNECTED</dd>
+              </div>
+              <div class="telemetry-row">
+                <dt>PORTAL SIDE</dt>
+                <dd id="info-portal-side" class="mono-val">NONE</dd>
+              </div>
+            </dl>
+          </div>
+        </section>
+
+        <!-- Connection & Handoff Status Panel -->
+        <section class="panel status-panel">
+          <div class="panel-titlebar">
+            <span class="panel-title">CONNECTION TELEMETRY</span>
+          </div>
+          <div class="panel-body">
+            <dl class="telemetry-grid">
+              <div class="telemetry-row">
+                <dt>LEFT PORTAL</dt>
+                <dd id="stat-left-portal" class="mono-val">INACTIVE</dd>
+              </div>
+              <div class="telemetry-row">
+                <dt>RIGHT PORTAL</dt>
+                <dd id="stat-right-portal" class="mono-val">INACTIVE</dd>
+              </div>
+              <div class="telemetry-row">
+                <dt>LAST HEARTBEAT</dt>
+                <dd id="stat-heartbeat" class="mono-val">—</dd>
+              </div>
+              <div class="telemetry-row">
+                <dt>HANDOFF COUNT</dt>
+                <dd id="stat-handoff-count" class="mono-val">0</dd>
+              </div>
+              <div class="telemetry-row">
+                <dt>BALL VELOCITY</dt>
+                <dd id="stat-ball-vel" class="mono-val">0, 0</dd>
+              </div>
+            </dl>
+          </div>
+        </section>
+
+        <!-- Instructions Panel -->
+        <section class="panel instructions-panel">
+          <div class="panel-titlebar">
+            <span class="panel-title">LAB PROTOCOL</span>
+          </div>
+          <div class="panel-body">
+            <ol class="instruction-list">
+              <li>Open this exact URL in a second browser window.</li>
+              <li>Place both windows side by side on your screen.</li>
+              <li>Wait for automatic peer discovery (&lt;1s).</li>
+              <li>Confirm the shared edge glows neon green/blue.</li>
+              <li>Drag &amp; flick the ball toward the glowing edge.</li>
+              <li>Watch the ball cross seamlessly into the peer.</li>
+              <li>Close one window to test heartbeat disconnect.</li>
+            </ol>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- Compact Diagnostics Bar -->
+    <footer class="diagnostics-bar" aria-live="polite">
+      <span class="diag-label">SYS.LOG</span>
+      <span class="diag-message" id="diag-message">Initializing PORTALTAB runtime...</span>
+      <span class="diag-channel" id="diag-channel">CH: portaltab-sync</span>
+    </footer>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
