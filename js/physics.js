@@ -222,6 +222,11 @@ export class PhysicsEngine {
     this.handleBallCollision();
   }
 
+  isWithinPortalSpan(portal, ball) {
+    if (!portal || !portal.active) return false;
+    return ball.y >= portal.startY && ball.y <= portal.endY;
+  }
+
   handleBallCollision() {
     const ball = this.ball;
 
@@ -234,9 +239,9 @@ export class PhysicsEngine {
       ball.vy = -Math.abs(ball.vy);
     }
 
-    // Left boundary (portal or solid wall)
+    // Left boundary (portal within vertical overlap span, otherwise solid wall)
     if (ball.x - ball.radius <= 0 && ball.vx < 0) {
-      if (this.portals.left.active && this.onPortalCrossing) {
+      if (this.isWithinPortalSpan(this.portals.left, ball) && this.onPortalCrossing) {
         const handedOff = this.onPortalCrossing('left', ball);
         if (handedOff) return;
       }
@@ -244,9 +249,9 @@ export class PhysicsEngine {
       ball.vx = Math.abs(ball.vx);
     }
 
-    // Right boundary (portal or solid wall)
+    // Right boundary (portal within vertical overlap span, otherwise solid wall)
     if (ball.x + ball.radius >= this.width && ball.vx > 0) {
-      if (this.portals.right.active && this.onPortalCrossing) {
+      if (this.isWithinPortalSpan(this.portals.right, ball) && this.onPortalCrossing) {
         const handedOff = this.onPortalCrossing('right', ball);
         if (handedOff) return;
       }

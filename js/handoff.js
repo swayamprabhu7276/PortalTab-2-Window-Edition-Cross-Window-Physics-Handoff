@@ -1,8 +1,14 @@
 /**
- * Cross-Window Handoff Protocol & Ownership State Machine
+ * Cross-Window Two-Phase Commit (2PC) Handoff Protocol & Ownership State Machine
  *
- * Ensures single-ball ownership across windows using transfer locks,
- * unique handoff IDs, deduplication cache, and acknowledgement timeouts.
+ * Phase 1 (Prepare): Source deactivates local ball, locks transfer, and sends HANDOFF_REQUEST.
+ *   Destination validates & reserves the ball in `reservedHandoffs` without activating it,
+ *   then replies with HANDOFF_PREPARED.
+ * Phase 2 (Commit): Source clears its timeout, sends HANDOFF_COMMITTED, and releases lock.
+ *   Destination activates the reserved ball only upon receiving HANDOFF_COMMITTED.
+ *
+ * If Source times out before HANDOFF_PREPARED arrives, it sends HANDOFF_ABORTED and
+ * safely recovers the ball locally, guaranteeing zero duplicate or lost balls.
  */
 
 import { createMessageId } from './communication.js';
@@ -12,12 +18,13 @@ export const HandoffState = {
   IDLE: 'IDLE',
   PREPARING: 'PREPARING',
   SENT: 'SENT',
-  ACKNOWLEDGED: 'ACKNOWLEDGED',
+  PREPARED: 'PREPARED',
   COMMITTED: 'COMMITTED',
   FAILED: 'FAILED'
 };
 
 const HANDOFF_TIMEOUT_MS = 350;
+const RESERVATION_TTL_MS = 1000;
 const DEDUP_TTL_MS = 10000;
 
 export class HandoffManager {
@@ -38,29 +45,29 @@ export class HandoffManager {
     this.pendingDirection = null;
     this.timeoutTimer = null;
 
+    this.reservedHandoffs = new Map();
     this.processedHandoffs = new Map();
     this.handoffCount = 0;
+    this.lastSpawnTimestamp = 0;
 
     this.isPortalActiveForPeer = () => false;
+    this.onOwnershipAuthoritative = () => {};
     this.onLog = () => {};
     this.onStateChange = () => {};
   }
 
   initialize() {
     this.comm.on('HANDOFF_REQUEST', (msg) => this.receiveBallHandoff(msg));
-    this.comm.on('HANDOFF_ACCEPTED', (msg) => this.acknowledgeBallHandoff(msg));
+    this.comm.on('HANDOFF_PREPARED', (msg) => this.handleHandoffPrepared(msg));
+    this.comm.on('HANDOFF_COMMITTED', (msg) => this.handleHandoffCommitted(msg));
+    this.comm.on('HANDOFF_ABORTED', (msg) => this.handleHandoffAborted(msg));
     this.comm.on('HANDOFF_REJECTED', (msg) => this.handleRejectedHandoff(msg));
-    this.comm.on('HANDOFF_COMMITTED', (msg) => {
-      if (msg.receiverId === this.windowId) {
-        this.onStateChange();
-      }
-    });
     this.comm.on('SPAWN_REQUEST', (msg) => this.handleRemoteSpawn(msg));
     this.comm.on('RESET_REQUEST', (msg) => this.handleRemoteSpawn(msg));
   }
 
   /**
-   * Initiates a ball transfer to an adjacent peer window.
+   * Phase 1 (Source): Reserves transfer lock, deactivates local ball, sends HANDOFF_REQUEST.
    *
    * @param {'left'|'right'} direction
    * @param {object} ball
@@ -118,13 +125,13 @@ export class HandoffManager {
       this.handleHandoffTimeout(handoffId);
     }, HANDOFF_TIMEOUT_MS);
 
-    this.onLog(`Handoff sent -> ${peer.id.slice(0, 8)} (${direction.toUpperCase()})`);
+    this.onLog(`Handoff prepare sent -> ${peer.id.slice(0, 8)} (${direction.toUpperCase()})`);
     this.onStateChange();
     return true;
   }
 
   /**
-   * Handles incoming HANDOFF_REQUEST from an adjacent peer.
+   * Phase 1 (Destination): Validates and reserves incoming ball without activating it yet.
    * @param {object} msg
    */
   receiveBallHandoff(msg) {
@@ -132,7 +139,11 @@ export class HandoffManager {
 
     this.pruneProcessedHandoffs();
 
-    if (!msg.handoffId || this.processedHandoffs.has(msg.handoffId)) {
+    if (
+      !msg.handoffId ||
+      this.processedHandoffs.has(msg.handoffId) ||
+      this.reservedHandoffs.has(msg.handoffId)
+    ) {
       this.comm.send('HANDOFF_REJECTED', {
         handoffId: msg.handoffId,
         receiverId: msg.senderId,
@@ -151,29 +162,32 @@ export class HandoffManager {
       return;
     }
 
-    this.processedHandoffs.set(msg.handoffId, Date.now());
-    this.physics.activateReceivedBall(msg.ball);
-    this.handoffCount++;
+    const expiryTimer = window.setTimeout(() => {
+      this.reservedHandoffs.delete(msg.handoffId);
+    }, RESERVATION_TTL_MS);
 
-    this.comm.send('HANDOFF_ACCEPTED', {
+    this.reservedHandoffs.set(msg.handoffId, {
+      ball: msg.ball,
+      senderId: msg.senderId,
+      expiryTimer
+    });
+
+    this.comm.send('HANDOFF_PREPARED', {
       handoffId: msg.handoffId,
       receiverId: msg.senderId
     });
-
-    this.onLog(`Ball received <- ${msg.senderId.slice(0, 8)} (y=${Math.round(msg.ball.y)})`);
-    this.onStateChange();
   }
 
   /**
-   * Handles HANDOFF_ACCEPTED from the receiving peer.
+   * Phase 2 (Source): Commits the transfer upon receiving HANDOFF_PREPARED.
    * @param {object} msg
    */
-  acknowledgeBallHandoff(msg) {
+  handleHandoffPrepared(msg) {
     if (msg.receiverId !== this.windowId) return;
     if (this.state !== HandoffState.SENT || msg.handoffId !== this.activeHandoffId) return;
 
     this.clearTimeoutTimer();
-    this.state = HandoffState.ACKNOWLEDGED;
+    this.state = HandoffState.PREPARED;
     this.handoffCount++;
 
     this.comm.send('HANDOFF_COMMITTED', {
@@ -192,9 +206,41 @@ export class HandoffManager {
   }
 
   /**
-   * Handles HANDOFF_REJECTED by safely recovering the ball locally.
+   * Phase 2 (Destination): Activates the reserved ball only after HANDOFF_COMMITTED.
    * @param {object} msg
    */
+  handleHandoffCommitted(msg) {
+    if (msg.receiverId !== this.windowId) return;
+
+    const reserved = this.reservedHandoffs.get(msg.handoffId);
+    if (!reserved) return;
+
+    clearTimeout(reserved.expiryTimer);
+    this.reservedHandoffs.delete(msg.handoffId);
+    this.processedHandoffs.set(msg.handoffId, Date.now());
+
+    this.onOwnershipAuthoritative();
+    this.physics.activateReceivedBall(reserved.ball);
+    this.handoffCount++;
+
+    this.onLog(`Ball committed <- ${reserved.senderId.slice(0, 8)} (y=${Math.round(reserved.ball.y)})`);
+    this.onStateChange();
+  }
+
+  /**
+   * Cancels a reserved handoff if the source aborted before commit.
+   * @param {object} msg
+   */
+  handleHandoffAborted(msg) {
+    if (msg.receiverId !== this.windowId) return;
+    const reserved = this.reservedHandoffs.get(msg.handoffId);
+    if (!reserved) return;
+
+    clearTimeout(reserved.expiryTimer);
+    this.reservedHandoffs.delete(msg.handoffId);
+    this.processedHandoffs.set(msg.handoffId, Date.now());
+  }
+
   handleRejectedHandoff(msg) {
     if (msg.receiverId !== this.windowId) return;
     if (msg.handoffId !== this.activeHandoffId) return;
@@ -205,7 +251,26 @@ export class HandoffManager {
 
   handleHandoffTimeout(handoffId) {
     if (this.state !== HandoffState.SENT || this.activeHandoffId !== handoffId) return;
-    this.recoverLocalBall('Handoff acknowledgement timeout — recovered locally');
+
+    // Notify destination to discard reservation so late arrival cannot activate
+    const targetPeerId = this.findPendingReceiverId();
+    if (targetPeerId) {
+      this.comm.send('HANDOFF_ABORTED', {
+        handoffId,
+        receiverId: targetPeerId
+      });
+    }
+
+    this.recoverLocalBall('Handoff prepare timeout — aborted & recovered locally');
+  }
+
+  findPendingReceiverId() {
+    for (const peer of this.comm.getConnectedPeers()) {
+      if (this.isPortalActiveForPeer(peer.id)) {
+        return peer.id;
+      }
+    }
+    return null;
   }
 
   recoverLocalBall(reason) {
@@ -234,6 +299,7 @@ export class HandoffManager {
 
   /**
    * Coordinates local spawn/reset so peers deactivate any stale ball.
+   * Uses (spawnTimestamp, windowId) to resolve simultaneous clicks deterministically.
    * @param {'SPAWN_REQUEST'|'RESET_REQUEST'} type
    */
   broadcastLocalSpawn(type = 'SPAWN_REQUEST') {
@@ -243,14 +309,26 @@ export class HandoffManager {
     this.activeHandoffId = null;
     this.transferLock = false;
     this.state = HandoffState.IDLE;
+    this.lastSpawnTimestamp = Date.now();
+    this.onOwnershipAuthoritative();
 
     this.comm.send(type, {
-      ballId: this.physics.ball.id
+      ballId: this.physics.ball.id,
+      spawnTimestamp: this.lastSpawnTimestamp
     });
     this.onStateChange();
   }
 
-  handleRemoteSpawn() {
+  handleRemoteSpawn(msg) {
+    const remoteTs = msg.spawnTimestamp || 0;
+    if (
+      this.physics.ball.active &&
+      (remoteTs < this.lastSpawnTimestamp ||
+        (remoteTs === this.lastSpawnTimestamp && msg.senderId < this.windowId))
+    ) {
+      return;
+    }
+
     this.clearTimeoutTimer();
     this.pendingSnapshot = null;
     this.pendingDirection = null;
@@ -280,6 +358,10 @@ export class HandoffManager {
 
   cleanup() {
     this.clearTimeoutTimer();
+    for (const reserved of this.reservedHandoffs.values()) {
+      clearTimeout(reserved.expiryTimer);
+    }
+    this.reservedHandoffs.clear();
     this.processedHandoffs.clear();
   }
 }

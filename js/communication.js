@@ -36,12 +36,12 @@ export class PeerCommunication {
   /**
    * @param {string} windowId
    * @param {() => object} getBoundsFn
-   * @param {() => boolean} hasBallFn
+   * @param {() => { hasBall: boolean, authoritative: boolean, startedAt: number }} getBallStateFn
    */
-  constructor(windowId, getBoundsFn, hasBallFn) {
+  constructor(windowId, getBoundsFn, getBallStateFn) {
     this.windowId = windowId;
     this.getBounds = getBoundsFn;
-    this.hasBall = hasBallFn;
+    this.getBallState = getBallStateFn;
     this.channel = null;
     this.supported = typeof BroadcastChannel !== 'undefined';
     this.peers = new Map();
@@ -107,7 +107,7 @@ export class PeerCommunication {
   discoverPeers() {
     this.send('HELLO', {
       bounds: this.getBounds(),
-      hasBall: this.hasBall()
+      ...this.getBallState()
     });
   }
 
@@ -120,7 +120,7 @@ export class PeerCommunication {
     this.heartbeatTimer = window.setInterval(() => {
       this.send('HEARTBEAT', {
         bounds: this.getBounds(),
-        hasBall: this.hasBall()
+        ...this.getBallState()
       });
     }, HEARTBEAT_INTERVAL_MS);
 
@@ -156,7 +156,7 @@ export class PeerCommunication {
         // Reply immediately so the newly opened window discovers us without waiting 500ms
         this.send('HEARTBEAT', {
           bounds: this.getBounds(),
-          hasBall: this.hasBall()
+          ...this.getBallState()
         });
       }
     } else if (msg.type === 'GOODBYE') {
@@ -181,6 +181,8 @@ export class PeerCommunication {
       id: msg.senderId,
       bounds: msg.bounds || (existing ? existing.bounds : null),
       hasBall: Boolean(msg.hasBall),
+      authoritative: Boolean(msg.authoritative),
+      startedAt: typeof msg.startedAt === 'number' ? msg.startedAt : Date.now(),
       lastSeen: Date.now(),
       status: 'CONNECTED'
     });

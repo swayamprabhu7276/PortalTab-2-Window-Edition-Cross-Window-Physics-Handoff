@@ -31,6 +31,8 @@ function initializeApplication() {
   let leftPortal = { active: false, startY: 0, endY: 0 };
   let rightPortal = { active: false, startY: 0, endY: 0 };
   let geometryTimer = null;
+  const startedAt = Date.now();
+  let ownershipAuthoritative = false;
 
   const comm = new PeerCommunication(
     windowId,
@@ -38,10 +40,34 @@ function initializeApplication() {
       currentBounds = getWindowBounds(windowId, canvas);
       return currentBounds;
     },
-    () => physics.ball.active
+    () => ({
+      hasBall: physics.ball.active || handoff.transferLock,
+      authoritative: ownershipAuthoritative,
+      startedAt
+    })
   );
 
   const handoff = new HandoffManager(windowId, comm, physics);
+
+  function reconcileInitialOwnership(connectedPeers) {
+    if (!physics.ball.active || ownershipAuthoritative || handoff.transferLock) {
+      return;
+    }
+
+    for (const peer of connectedPeers) {
+      if (!peer.hasBall) continue;
+      const peerWins =
+        peer.authoritative ||
+        peer.startedAt < startedAt ||
+        (peer.startedAt === startedAt && peer.id < windowId);
+
+      if (peerWins) {
+        physics.deactivateBall();
+        ui.setLog(`Peer ${peer.id.slice(0, 8)} owns active ball — yielded initial ball`);
+        return;
+      }
+    }
+  }
 
   function refreshGeometryAndPortals() {
     currentBounds = getWindowBounds(windowId, canvas);
@@ -100,18 +126,28 @@ function initializeApplication() {
   handoff.isPortalActiveForPeer = (peerId) => {
     return (leftPeer && leftPeer.id === peerId) || (rightPeer && rightPeer.id === peerId);
   };
+  handoff.onOwnershipAuthoritative = () => {
+    ownershipAuthoritative = true;
+  };
   handoff.onLog = (msg) => ui.setLog(msg);
   handoff.onStateChange = () => updateHUD();
 
   physics.onPortalCrossing = (direction, ball) => {
     const targetPeer = direction === 'left' ? leftPeer : rightPeer;
     if (!targetPeer) return false;
+    ownershipAuthoritative = true;
     return handoff.initiateBallHandoff(direction, ball, targetPeer, currentBounds);
   };
-  physics.onFirstInteraction = () => ui.hideCanvasHint();
+  physics.onFirstInteraction = () => {
+    ownershipAuthoritative = true;
+    ui.hideCanvasHint();
+  };
   physics.onResize = () => refreshGeometryAndPortals();
 
-  comm.onRegistryChange = () => refreshGeometryAndPortals();
+  comm.onRegistryChange = (connectedPeers) => {
+    reconcileInitialOwnership(connectedPeers);
+    refreshGeometryAndPortals();
+  };
   comm.onPeerDisconnect = (peer, reason) => {
     ui.setLog(`Peer ${peer.id.slice(0, 8)} disconnected (${reason}) — solid walls restored`);
     refreshGeometryAndPortals();
